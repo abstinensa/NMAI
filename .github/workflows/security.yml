@@ -1,0 +1,52 @@
+name: Security checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt pip-audit==2.10.1
+
+      - name: Audit dependencies
+        run: python -m pip_audit -r requirements.txt --strict --progress-spinner=off
+
+      - name: Install gitleaks
+        run: |
+          sh scripts/install_gitleaks.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Scan git history for secrets
+        run: |
+          report="${RUNNER_TEMP:-/tmp}/gitleaks.json"
+          set +e
+          gitleaks detect --source . --redact --no-banner --exit-code 1 --log-opts=--all \
+            --report-format json --report-path "$report"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            python3 scripts/repo_guards.py --gitleaks-report "$report"
+            exit "$status"
+          fi
+
+      - name: Scan the tree for dangerous patterns and personal data
+        run: python scripts/repo_guards.py
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
